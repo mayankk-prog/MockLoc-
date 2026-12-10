@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">Mock Loc</string>
+    <string name="shortcut_stop_short">Stop</string>
+    <string name="shortcut_stop_long">Stop mock location</string>
+    <string name="shortcut_repeat_short">Repeat route</string>
+    <string name="shortcut_repeat_long">Repeat last route</string>
 </resources>

@@ -77,10 +77,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          # what changed: the commit message(s) of this push (passed via env, never pasted into the script)
+          COMMITS: ${{ toJSON(github.event.commits) }}
         run: |
           cp app-debug.apk MockLoc.apk
+          CHANGES=$(printf '%s' "$COMMITS" | jq -r '(. // [])[] | .message, ""' 2>/dev/null \
+            | grep -v -E '^(Co-Authored-By|Claude-Session):' || true)
+          {
+            echo "Signed debug build. Install over the previous version (keeps your favorites)."
+            if [ -n "$CHANGES" ]; then
+              echo
+              echo "### What's new"
+              printf '%s\n' "$CHANGES"
+            fi
+          } > notes.md
           gh release create "build-${{ github.run_number }}" MockLoc.apk \
             --target "$GITHUB_SHA" \
             --title "Mock Loc build ${{ github.run_number }}" \
-            --notes "Signed debug build. Install over the previous version." \
+            --notes-file notes.md \
             --latest

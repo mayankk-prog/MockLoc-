@@ -41,12 +41,19 @@ object OsmApi {
         }
     }
 
-    /** Up to 5 matches for [query] (Nominatim). Empty list = nothing found, null = request failed. */
-    fun search(query: String, userAgent: String): List<Place>? {
+    /**
+     * Up to 5 matches for [query] (Nominatim). Empty list = nothing found, null = request failed.
+     * [viewbox] ("west,north,east,south") makes places near the visible map come first; places
+     * elsewhere are still found.
+     */
+    fun search(query: String, userAgent: String, viewbox: String? = null): List<Place>? {
         return try {
+            val lang = Locale.getDefault().language.ifEmpty { "en" }
+            val box = if (viewbox != null) "&viewbox=" + URLEncoder.encode(viewbox, "UTF-8") else ""
             val body = httpGet(
-                "https://nominatim.openstreetmap.org/search?format=json&limit=5&q=" +
-                    URLEncoder.encode(query, "UTF-8"),
+                "https://nominatim.openstreetmap.org/search?format=json&limit=5" +
+                    "&accept-language=" + URLEncoder.encode("$lang,en", "UTF-8") + box +
+                    "&q=" + URLEncoder.encode(query, "UTF-8"),
                 userAgent, 10_000, 10_000
             )
             val arr = JSONArray(body)
@@ -61,6 +68,37 @@ object OsmApi {
         } catch (e: Exception) {
             null
         }
+    }
+
+    /**
+     * Follows a short link (maps.app.goo.gl/...) to the full map link it points to, without
+     * downloading the page. Returns the final link, or null if it could not be expanded.
+     */
+    fun expandShortLink(url: String, userAgent: String): String? {
+        var current = url
+        repeat(5) {
+            if (!current.startsWith("https://", ignoreCase = true)) return null
+            val conn = URL(current).openConnection() as HttpURLConnection
+            try {
+                conn.instanceFollowRedirects = false
+                // a normal GET (some link services refuse HEAD); the page itself is never read
+                conn.setRequestProperty("User-Agent", userAgent)
+                conn.connectTimeout = 8_000
+                conn.readTimeout = 8_000
+                val code = conn.responseCode
+                val next = conn.getHeaderField("Location")
+                if (code !in 300..399 || next.isNullOrBlank()) {
+                    return if (current == url) null else current
+                }
+                current = URL(URL(current), next).toString() // handles relative redirects
+                if (Links.find(current) != null) return current
+            } catch (e: Exception) {
+                return if (current == url) null else current
+            } finally {
+                conn.disconnect()
+            }
+        }
+        return current
     }
 
     /** Road/footpath route through all [points] (OSM routing servers). Null on failure. */

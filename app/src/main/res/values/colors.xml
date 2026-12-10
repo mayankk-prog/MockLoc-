@@ -1,4 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#1E88E5</color>
+    <!-- Blue palette (light) -->
+    <color name="primary">#1565C0</color>
+    <color name="on_primary">#FFFFFF</color>
+    <color name="primary_container">#D6E3FF</color>
+    <color name="on_primary_container">#001B3E</color>
+    <color name="secondary_container">#DAE2F9</color>
+    <color name="on_secondary_container">#131C2B</color>
+    <!-- Status dot -->
+    <color name="status_on">#2E7D32</color>
+    <color name="status_paused">#F9A825</color>
+    <color name="status_off">#9E9E9E</color>
 </resources>

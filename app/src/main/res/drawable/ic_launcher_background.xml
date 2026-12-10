@@ -1,0 +1,16 @@
+<!-- App icon background: deep blue with a lighter diagonal band (a road) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FF1565C0"
+        android:pathData="M0,0h108v108h-108z" />
+    <path
+        android:fillColor="#FF1E88E5"
+        android:pathData="M0,78L78,0L108,0L108,6L6,108L0,108z" />
+    <path
+        android:fillColor="#331565C0"
+        android:pathData="M0,96L96,0L102,0L0,102z" />
+</vector>

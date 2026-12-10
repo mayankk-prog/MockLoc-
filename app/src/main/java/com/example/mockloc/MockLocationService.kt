@@ -36,6 +36,8 @@ class MockLocationService : Service() {
         const val EXTRA_DEST_LON = "dlon"
         const val EXTRA_ROUTE_LAT = "rlat"
         const val EXTRA_ROUTE_LON = "rlon"
+        const val EXTRA_WAIT_IDX = "widx"   // route point indices where the trip pauses (the stops)
+        const val EXTRA_WAIT_SEC = "wsec"   // how long to wait at each of them
         private const val CHANNEL_ID = "mockloc"
         private const val NOTIF_ID = 1
 
@@ -54,6 +56,13 @@ class MockLocationService : Service() {
         @Volatile var joyY = 0f            // -1..1, up (north) is negative
         @Volatile var stopRequested = false // set by the Quick Settings tile
         @Volatile var stopAtMs = 0L         // auto-stop time (SystemClock.elapsedRealtime), 0 = off
+        @Volatile var waitLeftSec = 0       // > 0 while waiting at a stop
+        @Volatile var bearingNow = 0f       // direction of travel, degrees from north
+        @Volatile var routeTotal = 0.0      // length of the current route leg, for the progress bar
+        @Volatile var routeIdx = 0          // next route point to reach (the map greys out the part before it)
+        @Volatile var routeReversed = false // true while Loop walks the route backwards
+        @Volatile var stopOnArrival = false // switch mocking off when a (non-loop) route ends
+        @Volatile var returnTrip = false    // walk the route back once when it ends
 
         private val PROVIDERS = listOf(
             LocationManager.GPS_PROVIDER,
@@ -92,11 +101,9 @@ class MockLocationService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var fusedOn = false
 
-    // Route being followed
-    private var wpLat = DoubleArray(0)
-    private var wpLon = DoubleArray(0)
-    private var suffix = DoubleArray(0) // suffix[i] = metres from waypoint i to the end
-    private var wpIdx = 0
+    // Route being followed (all the movement maths is in RouteWalker, which is unit-tested)
+    private val walker = RouteWalker()
+    private var returned = false // the return leg of a return trip has started
 
     private var curSpeed = 0f
     private var curBearing = 0f
@@ -116,6 +123,8 @@ class MockLocationService : Service() {
                 return
             }
             step(tickDt)
+            bearingNow = curBearing
+            routeIdx = walker.idx
             pushLocation()
             // keep the notification's speed / distance-left text fresh (about every 5 seconds)
             if (moving && ++notifTick % 5 == 0) updateNotification()
@@ -147,6 +156,7 @@ class MockLocationService : Service() {
                 remaining = 0.0
                 curSpeed = 0f
                 speedNow = 0f
+                waitLeftSec = 0
                 val notification = buildNotification()
                 if (!running) {
                     goForeground(notification)
@@ -178,17 +188,27 @@ class MockLocationService : Service() {
                 if (running) {
                     val lats = intent.getDoubleArrayExtra(EXTRA_ROUTE_LAT)
                     val lons = intent.getDoubleArrayExtra(EXTRA_ROUTE_LON)
+                    val waitSec = intent.getIntExtra(EXTRA_WAIT_SEC, 0)
+                    waitLeftSec = 0
+                    walker.lat = curLat
+                    walker.lon = curLon
+                    walker.speed = curSpeed // carry on smoothly if already moving
+                    walker.bearing = curBearing
                     if (lats != null && lons != null && lats.isNotEmpty() && lats.size == lons.size) {
-                        setRoute(lats, lons)
+                        walker.setRoute(lats, lons, intent.getIntArrayExtra(EXTRA_WAIT_IDX) ?: IntArray(0), waitSec)
                     } else {
-                        setRoute(
+                        walker.setRoute(
                             doubleArrayOf(intent.getDoubleExtra(EXTRA_DEST_LAT, curLat)),
-                            doubleArrayOf(intent.getDoubleExtra(EXTRA_DEST_LON, curLon))
+                            doubleArrayOf(intent.getDoubleExtra(EXTRA_DEST_LON, curLon)),
+                            IntArray(0), 0
                         )
                     }
                     paused = false
                     moving = true
-                    remaining = remainingDistance()
+                    returned = false
+                    remaining = walker.remaining()
+                    routeTotal = remaining
+                    routeReversed = false
                     updateNotification()
                 }
             }
@@ -204,27 +224,6 @@ class MockLocationService : Service() {
     }
 
     // ---------- Movement along a route ----------
-    private fun dist(la1: Double, lo1: Double, la2: Double, lo2: Double): Float {
-        val r = FloatArray(1)
-        Location.distanceBetween(la1, lo1, la2, lo2, r)
-        return r[0]
-    }
-
-    private fun setRoute(lats: DoubleArray, lons: DoubleArray) {
-        wpLat = lats
-        wpLon = lons
-        wpIdx = 0
-        val n = lats.size
-        suffix = DoubleArray(n)
-        for (i in n - 2 downTo 0) {
-            suffix[i] = suffix[i + 1] + dist(lats[i], lons[i], lats[i + 1], lons[i + 1])
-        }
-    }
-
-    private fun remainingDistance(): Double =
-        if (wpIdx >= wpLat.size) 0.0
-        else dist(curLat, curLon, wpLat[wpIdx], wpLon[wpIdx]) + suffix[wpIdx]
-
     private fun advance(bearingRad: Double, meters: Double) {
         val p = GeoMath.destination(curLat, curLon, bearingRad, meters)
         curLat = p.lat
@@ -233,22 +232,12 @@ class MockLocationService : Service() {
 
     /** Manual steering: stick direction = compass bearing (up = north), stick size = speed. */
     private fun joystickStep(dt: Float) {
-        val x = joyX
-        val y = joyY
-        val m = minOf(1f, hypot(x.toDouble(), y.toDouble()).toFloat())
-        val active = m >= 0.12f
-        val target = if (active) targetSpeedMs * m else 0f
-        val delta = (target - curSpeed).coerceIn(-2.0f * dt, 1.5f * dt)
-        curSpeed = (curSpeed + delta).coerceAtLeast(0f)
-        if (curSpeed < 0.05f) curSpeed = 0f
-        if (active) {
-            var b = Math.toDegrees(atan2(x.toDouble(), -y.toDouble())).toFloat()
-            if (b < 0f) b += 360f
-            curBearing = b
-        }
+        val m = Joystick.step(curSpeed, curBearing, joyX, joyY, targetSpeedMs, dt)
+        curSpeed = m.speed
+        curBearing = m.bearing
         speedNow = curSpeed
         remaining = 0.0
-        if (curSpeed > 0f) advance(Math.toRadians(curBearing.toDouble()), curSpeed.toDouble() * dt)
+        if (m.meters > 0.0) advance(Math.toRadians(curBearing.toDouble()), m.meters)
     }
 
     /** Advance one second along the route, with gentle acceleration and braking. */
@@ -260,52 +249,50 @@ class MockLocationService : Service() {
             return
         }
         if (!moving) return
+        val now = SystemClock.elapsedRealtime()
         if (paused) {
             curSpeed = 0f
             speedNow = 0f
+            walker.pauseFor((dt * 1000).toLong()) // a pause doesn't eat into a stop's wait
             return
         }
-
-        val left = remainingDistance()
-        var target = targetSpeedMs
-        if (left <= curSpeed * curSpeed / 3.0) target = minOf(target, 1.0f)
-        val delta = (target - curSpeed).coerceIn(-1.5f * dt, 1.2f * dt)
-        // never faster than asked: the old fixed 0.8 m/s floor made 1 km/h behave like ~2.9 km/h
-        curSpeed = (curSpeed + delta).coerceAtLeast(minOf(0.8f, targetSpeedMs))
+        walker.lat = curLat
+        walker.lon = curLon
+        val event = walker.step(dt, now, targetSpeedMs, loop)
+        curLat = walker.lat
+        curLon = walker.lon
+        curSpeed = walker.speed
+        curBearing = walker.bearing
         speedNow = curSpeed
-
-        var budget = curSpeed.toDouble() * dt
-        val res = FloatArray(2)
-        while (budget > 0.0 && wpIdx < wpLat.size) {
-            Location.distanceBetween(curLat, curLon, wpLat[wpIdx], wpLon[wpIdx], res)
-            val d = res[0].toDouble()
-            if (d > 0.5) {
-                var b = res[1]
-                if (b < 0f) b += 360f
-                curBearing = b
+        waitLeftSec = walker.waitLeftSec(now)
+        remaining = walker.remaining()
+        when (event) {
+            RouteWalker.Event.WAIT_STARTED, RouteWalker.Event.WAIT_ENDED -> updateNotification()
+            RouteWalker.Event.TURNED -> {
+                routeTotal = remaining
+                routeReversed = walker.reversed
             }
-            if (d <= budget) {
-                curLat = wpLat[wpIdx]
-                curLon = wpLon[wpIdx]
-                budget -= d
-                wpIdx++
+            RouteWalker.Event.ARRIVED -> if (returnTrip && !returned && walker.size > 1) {
+                // there: now come back the same way (stops and waits included)
+                returned = true
+                walker.turnAround()
+                remaining = walker.remaining()
+                routeTotal = remaining
+                routeReversed = walker.reversed
+                updateNotification()
             } else {
-                advance(Math.toRadians(res[1].toDouble()), budget)
-                budget = 0.0
+                moving = false
+                remaining = 0.0
+                curSpeed = 0f
+                speedNow = 0f
+                if (stopOnArrival) {
+                    // back to the real location; the next tick shuts down cleanly
+                    Toast.makeText(applicationContext, "Arrived: mock location switched off", Toast.LENGTH_LONG).show()
+                    stopRequested = true
+                }
+                updateNotification()
             }
-        }
-
-        remaining = remainingDistance()
-        if (wpIdx >= wpLat.size && loop && wpLat.size > 1) {
-            // Turn around and walk the route back
-            setRoute(wpLat.reversedArray(), wpLon.reversedArray())
-            remaining = remainingDistance()
-        } else if (wpIdx >= wpLat.size) {
-            moving = false
-            remaining = 0.0
-            curSpeed = 0f
-            speedNow = 0f
-            updateNotification()
+            RouteWalker.Event.NONE -> {}
         }
     }
 
@@ -363,11 +350,25 @@ class MockLocationService : Service() {
     }
 
     private fun pushLocation() {
+        var revoked = false
         PROVIDERS.forEach { name ->
             try {
                 lm.setTestProviderLocation(name, makeLocation(name))
+            } catch (e: SecurityException) {
+                revoked = true // Mock Loc was unselected as the mock location app
             } catch (_: Exception) {
             }
+        }
+        if (revoked && !stopRequested) {
+            // Without this the phone would silently go back to the real location while the
+            // notification still says "active".
+            Toast.makeText(
+                applicationContext,
+                "Mock Loc is no longer the mock location app (Developer options), so it stopped",
+                Toast.LENGTH_LONG
+            ).show()
+            stopRequested = true
+            return
         }
         if (fusedOn) {
             try {
@@ -412,8 +413,11 @@ class MockLocationService : Service() {
             .setSmallIcon(R.drawable.ic_pin)
             .setContentTitle(if (paused) "Mock location paused" else "Mock location active")
             .setContentText(
-                if (moving && !paused) {
-                    "${Fmt.kmh(curSpeed * 3.6f)} \u00B7 ${Fmt.dist(remaining)} left"
+                if (moving && !paused && waitLeftSec > 0) {
+                    "Waiting at stop (${Fmt.waitLabel(waitLeftSec)}) \u00B7 ${Fmt.dist(remaining)} left"
+                } else if (moving && !paused) {
+                    val sec = (remaining / targetSpeedMs.coerceAtLeast(0.005f)).toLong()
+                    "${Fmt.kmh(curSpeed * 3.6f)} \u00B7 ${Fmt.dist(remaining)} left \u00B7 ETA ${Fmt.eta(sec)}"
                 } else {
                     "%.6f, %.6f".format(curLat, curLon)
                 }
@@ -449,6 +453,8 @@ class MockLocationService : Service() {
         stopAtMs = 0L
         remaining = 0.0
         speedNow = 0f
+        waitLeftSec = 0
+        routeTotal = 0.0
         running = false
     }
 
