@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older: back up favorites and settings, but not the (up to 500 MB) map tile cache. -->
+<full-backup-content>
+    <exclude domain="file" path="osmdroid" />
+</full-backup-content>

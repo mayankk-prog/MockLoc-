@@ -1,56 +1,92 @@
 # Mock Loc
 
-On-device mock location app with an OpenStreetMap picker, built by GitHub Actions (no Android Studio needed).
+An Android app that sets your phone's location to anywhere on an OpenStreetMap map, and can **move** along real roads and paths at a speed you choose. It uses Android's official mock-location feature (Developer options), so no root is needed.
 
-## Build with GitHub
-1. Upload ALL files of this folder to a GitHub repo (settings.gradle.kts at the repo root). Make sure these are included:
-   `.github/workflows/build.yml` and `app/mockloc.keystore`.
-2. The "Build APK" workflow runs automatically on every upload (Actions tab, or press Run workflow).
-3. When it is green, open the **Releases** page of your repo (right side on desktop, or the "Releases" link on the mobile site),
-   open the newest "Mock Loc build N" and tap **MockLoc.apk** to download. Install it.
-   (The Actions run also keeps a `MockLoc-apk` zip artifact.)
+Built with Kotlin and [osmdroid](https://github.com/osmdroid/osmdroid). The APK is built by GitHub Actions, so you don't need Android Studio.
 
-## Updating
-Every build is signed with the same key (app/mockloc.keystore) and has a higher version number, so a new APK installs
-**over** the old one and keeps your favorites and settings.
-Only the very first time after switching to this signed build you must uninstall the older version once
-(it was signed with a different, temporary key).
+## Features
+
+**Pick a place**
+- Search by name (up to 5 results) or paste coordinates like `28.6139, 77.2090`.
+- Tap the map to drop a pin. **Save pin / Favorites** keep places you use often.
+- The map reopens where you left it, goes dark in dark mode, and caches tiles on the phone.
+
+**Move realistically**
+- **Move to pin** follows real roads, bike paths or footpaths (OpenStreetMap routing) with gentle acceleration and braking. If routing is unavailable it falls back to a straight line.
+- Walk / Jog / Bike / Car presets, or a logarithmic speed slider from 0.1 to 120 km/h. Speed can be changed while moving.
+- **Add stop** (up to 8) to route through several places in order. Long-press the chip to clear them.
+- **Arrive** chip: pick how long the trip should take and the app works out the speed for the real route length.
+- **Loop** walks the route back and forth. **Pause / Resume** freezes movement.
+- **Joystick** mode: steer by hand (up = north); pushing further goes faster, up to the slider speed.
+
+**Routes and tools**
+- **Menu** chip (top left of the map): **Import GPX route** (follow a recorded or planned track from a `.gpx` file), **Recent places**, **Remove last stop**, a **Keep screen on while mocking** switch and **About**.
+- **Long-press** the map to drop a pin and copy its coordinates.
+- The notification shows your live speed and distance left while moving.
+
+**Stay in control**
+- **Timer** chip switches mocking off by itself after 15 min to 2 h.
+- Notification with **Pause / Resume** and **Stop**, plus a **Quick Settings tile** to stop from anywhere.
+- Mocks both the GPS/network providers and Google's Fused provider, so apps like Maps see it too.
+- If the app crashes, the next launch shows the error with a **Copy** button.
+
+## Install
+
+1. Open the **Releases** page of this repo and download **MockLoc.apk** from the newest build.
+2. Install it (allow "install unknown apps" for your browser or file manager if asked).
+
+Every build is signed with the same key and has a higher version number, so a new APK installs **over** the old one and keeps your favorites and settings. Keep building from the **same repo**: the version number comes from the workflow run number, so a brand-new repo would start again at 1 and Android would refuse to install it over a newer version.
 
 ## Phone setup (one time)
-1. Settings > About phone > tap Build number 7 times.
+
+1. Settings > About phone > tap Build number 7 times to enable Developer options.
 2. Developer options > Select mock location app > Mock Loc.
-3. App info > Battery > Unrestricted.
+3. App info > Battery > Unrestricted, so Android doesn't stop the app in the background.
 4. Optional: turn off Google Location Accuracy so real Wi-Fi/cell positions aren't blended in.
 
-## Use
-- Search (pick from up to 5 results) or tap the map to drop a pin, then **Start here**.
-- Choose Walk / Jog / Bike / Car or drag the speed slider (1-120 km/h). You can change speed while moving.
-- Drop a new pin and tap **Move to pin**: you follow real roads/paths (OpenStreetMap routing), with gentle acceleration and braking.
-  If routing is unavailable it falls back to a straight line.
-- **Pause / Resume** freezes movement. **Center** re-centers and follows you. Touching the map stops following.
-- **Loop** chip: at the end of a route, turn around and walk it back, repeatedly.
-- **Joystick** chip: steer by hand (up = north); push further to go faster, up to the speed slider value.
-- **Save pin / Favorites** store places. **Stop** (or the notification's Stop) returns to real GPS.
-- Paste coordinates like `28.6139, 77.2090` into the search box to jump straight to that spot.
-- The marker glides smoothly between location updates, the map goes dark in dark mode, and you get an "Arrived" message at the end of a route.
-- **Quick Settings tile:** pull down the notification shade, tap the pencil/edit icon, and drag the **Mock Loc** tile into your active tiles.
-  Tap it to stop mocking from anywhere (or to open the app when idle).
-- **Add stop** chip (top-left of the map): drop a pin, tap **Add stop** (orange dot), repeat up to 8 times, then pick the final pin and tap **Move to pin**. The route goes through every stop in order. Long-press the chip to clear stops.
-- The notification has **Pause / Resume** and **Stop** buttons while you are moving.
-- If the app ever crashes, it shows the error on the next launch with a **Copy** button so you can send it to me.
-- **Timer** chip: choose Off / 15 min / 30 min / 1 h / 2 h. Mocking switches itself off when the time is up, so you can't forget it is on.
-- **Less / More** button: hides the speed and extra buttons to give the map more room.
-- The chip bar at the top of the map scrolls sideways if your screen is narrow.
-- When you start a move, a message shows the route length and rough time.
-- Map tiles come from OpenStreetMap's public servers. The app identifies itself with a proper User-Agent as their policy requires, and shows the
-  "© OpenStreetMap contributors" credit on the map (tap it for the licence). Keep usage personal and light.
-- Map speed: the app uses OSM's single tile host with larger tiles on sharp screens, a bigger tile cache, and keeps tiles for repeat visits.
-  The first time you view a new area it has to download; places you have already seen load instantly from the cache.
-  (OpenStreetMap does not allow pre-downloading or offline areas, so the app does not do that.)
-- The map reopens exactly where you left it (already cached, so it appears instantly), tiles are kept in a persistent 500 MB cache that Android does not clear, and a calm grey placeholder shows while new tiles arrive.
-- Searching or picking a favorite now jumps straight to the place (no zoom-then-slide), which avoids downloading tiles for places you never look at.
-- **Move to pin** can be tapped before **Start here**: it starts from the last known position and walks to the pin.
-- The marker and camera glide at about 30 frames a second, and the joystick reacts four times a second.
+## Quick start
 
-- **Speed** now goes from 0.1 km/h to 120 km/h on a logarithmic slider (lots of precision at the slow end). The old version secretly never went below about 2.9 km/h.
-- **Arrive** chip: choose how long the trip should take (5 min ... 4 hours) and the app picks the speed for the real route length. The status line shows the real speed, distance left and ETA.
+1. Search for a place or tap the map, then press **Start here**.
+2. Drop a new pin and press **Move to pin**. Pick a speed first if you want.
+3. Press **Stop** (or the notification's Stop) to go back to your real location.
+
+Tips: **Move to pin** also works before **Start here** (it starts from your last known position). Touching the map stops auto-follow; **Center** turns it back on. **Less / More** hides the extra controls to give the map more room. To add the Quick Settings tile, pull down the shade, tap the pencil/edit icon and drag **Mock Loc** into your active tiles.
+
+## Build it yourself
+
+**With GitHub (no computer tools needed)**
+1. Put all files in a GitHub repo with `settings.gradle.kts` at the root, including `.github/workflows/build.yml` and `app/mockloc.keystore`.
+2. The **Build APK** workflow runs on every push to `main` (or press **Run workflow** in the Actions tab). It runs the unit tests, builds the APK and publishes it on the Releases page. Pull requests are built and tested but not published.
+
+**Locally**
+```
+gradle testDebugUnitTest   # unit tests
+gradle assembleDebug       # APK in app/build/outputs/apk/debug/
+```
+Requires JDK 17 and the Android SDK (API 34).
+
+## Project layout
+
+| File | What it does |
+|---|---|
+| `MainActivity.kt` | Map, controls, favorites, start and move logic |
+| `MockLocationService.kt` | Foreground service: moves along the route and pushes locations to the providers |
+| `OsmApi.kt` | Place search (Nominatim) and routing (OSM routing servers) |
+| `Helpers.kt` | Pure helpers: text formatting, speed slider scale, coordinate parsing, geo maths, GPX parsing, recent places (all unit-tested) |
+| `JoystickView.kt` | On-screen joystick |
+| `MockTileService.kt` | Quick Settings tile |
+| `MockApp.kt` | Saves the last crash so it can be shown on next launch |
+
+## Notes
+
+- **Map data:** tiles, search and routing come from OpenStreetMap's public servers. The app identifies itself with a proper User-Agent as their policy requires and shows the "© OpenStreetMap contributors" credit (tap it for the licence). Keep usage personal and light. OpenStreetMap does not allow bulk pre-downloading, so there are no offline areas.
+- **Signing key:** `app/mockloc.keystore` is committed so every build is signed the same way and updates install cleanly. It is a debug-grade key, not a secret. Don't reuse it for anything you publish publicly.
+- **Package name:** the app id is still `com.example.mockloc`. Changing it would stop new APKs from installing over the old one.
+
+## Responsible use
+
+Mock location is meant for testing apps, privacy and development. Faking your position can break the terms of some apps and services, and doing it to deceive others (attendance, deliveries, games with rules against it) may have consequences. You are responsible for how you use it.
+
+## Data and credits
+
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (ODbL).

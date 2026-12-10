@@ -17,6 +17,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -43,10 +44,6 @@ import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
 import org.osmdroid.views.overlay.TilesOverlay
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
-import java.util.Locale
 import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
@@ -64,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chipStop: Chip
     private lateinit var chipTimer: Chip
     private lateinit var chipArrive: Chip
+    private lateinit var chipMenu: Chip
     private lateinit var btnMore: Button
     private lateinit var extraTop: View
     private lateinit var extraBottom: View
@@ -71,14 +69,16 @@ class MainActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences("mockloc", MODE_PRIVATE) }
 
     /** OpenStreetMap requires a specific, identifying User-Agent (generic ones like com.example.* are blocked). */
-    private val ua: String by lazy {
-        val v = try {
+    private val appVersion: String by lazy {
+        try {
             @Suppress("DEPRECATION")
             packageManager.getPackageInfo(packageName, 0).versionName ?: "1"
         } catch (e: Exception) {
             "1"
         }
-        "MockLoc-mayankk/$v (Android personal app; +https://github.com/mayankk-prog)"
+    }
+    private val ua: String by lazy {
+        "MockLoc-mayankk/$appVersion (Android personal app; +https://github.com/mayankk-prog)"
     }
 
     private var marker: Marker? = null      // the pin you tapped (destination)
@@ -105,8 +105,6 @@ class MainActivity : AppCompatActivity() {
 
     private val speedIds = listOf(R.id.rbWalk, R.id.rbJog, R.id.rbBike, R.id.rbCar)
     private val presetsKmh = listOf(5f, 10f, 18f, 40f)
-    private val minKmh = 0.1f
-    private val maxKmh = 120f
     private var speedOverride = false // true while "Arrive in N min" has set the speed
     private var arriveMin = 0
 
@@ -114,7 +112,8 @@ class MainActivity : AppCompatActivity() {
     private val poll = object : Runnable {
         override fun run() {
             refreshLive()
-            ui.postDelayed(this, 33)
+            // ~30 fps while mocking (smooth marker); no need to spin that fast while stopped
+            ui.postDelayed(this, if (MockLocationService.running) 33L else 250L)
         }
     }
 
@@ -126,6 +125,11 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Location permission is required", Toast.LENGTH_LONG).show()
             }
             pending = null
+        }
+
+    private val gpxPicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) importGpx(uri)
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -166,6 +170,8 @@ class MainActivity : AppCompatActivity() {
         chipStop = findViewById(R.id.chipStop)
         chipTimer = findViewById(R.id.chipTimer)
         chipArrive = findViewById(R.id.chipArrive)
+        chipMenu = findViewById(R.id.chipMenu)
+        chipMenu.setOnClickListener { showMenu() }
         findViewById<TextView>(R.id.attribution).setOnClickListener {
             try {
                 startActivity(
@@ -214,7 +220,11 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
 
-            override fun longPressHelper(p: GeoPoint): Boolean = false
+            override fun longPressHelper(p: GeoPoint): Boolean {
+                select(p)
+                copyCoords(p)
+                return true
+            }
         }))
 
         // Restore last pin
@@ -239,9 +249,9 @@ class MainActivity : AppCompatActivity() {
 
         // Restore speed (before listeners are attached). Slider is logarithmic: 0.1 .. 120 km/h
         val kmh = prefs.getFloat("speedKmhF", prefs.getInt("speedKmh", 5).toFloat())
-            .coerceIn(minKmh, maxKmh)
+            .coerceIn(SpeedScale.MIN_KMH, SpeedScale.MAX_KMH)
         speedBar.max = 100
-        speedBar.progress = progressFromKmh(kmh)
+        speedBar.progress = SpeedScale.progressFromKmh(kmh)
         applySpeed(kmh)
         val presetIdx = presetsKmh.indexOfFirst { abs(it - kmh) < 0.01f }
         if (presetIdx >= 0) speedGroup.check(speedIds[presetIdx]) else speedGroup.clearCheck()
@@ -249,14 +259,14 @@ class MainActivity : AppCompatActivity() {
         speedGroup.setOnCheckedChangeListener { _, checkedId ->
             val idx = speedIds.indexOf(checkedId)
             if (idx >= 0) {
-                speedBar.progress = progressFromKmh(presetsKmh[idx])
+                speedBar.progress = SpeedScale.progressFromKmh(presetsKmh[idx])
                 applySpeed(presetsKmh[idx])
             }
         }
         speedBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
-                    val k = kmhFromProgress(progress)
+                    val k = SpeedScale.kmhFromProgress(progress)
                     applySpeed(k)
                     val idx = presetsKmh.indexOfFirst { abs(it - k) / it < 0.04f }
                     if (idx >= 0) speedGroup.check(speedIds[idx]) else speedGroup.clearCheck()
@@ -414,37 +424,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---------- Speed ----------
-    private fun kmhFromProgress(p: Int): Float =
-        (minKmh * Math.pow((maxKmh / minKmh).toDouble(), p / 100.0)).toFloat()
-
-    private fun progressFromKmh(k: Float): Int =
-        (100.0 * Math.log((k / minKmh).toDouble()) / Math.log((maxKmh / minKmh).toDouble()))
-            .toInt().coerceIn(0, 100)
-
-    private fun fmtKmh(k: Float): String = when {
-        k < 1f -> "%.2f km/h".format(k)
-        k < 10f -> "%.1f km/h".format(k)
-        else -> "%.0f km/h".format(k)
-    }
-
-    private fun fmtEta(sec: Long): String {
-        val h = sec / 3600
-        val m = (sec % 3600) / 60
-        val s = sec % 60
-        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
-    }
-
-    private fun fmtDuration(min: Int): String = when {
-        min < 1 -> "<1 min"
-        min < 120 -> "$min min"
-        else -> "%d h %d min".format(min / 60, min % 60)
-    }
-
     private fun applySpeed(kmh: Float) {
-        val k = kmh.coerceIn(minKmh, maxKmh)
+        val k = kmh.coerceIn(SpeedScale.MIN_KMH, SpeedScale.MAX_KMH)
         speedOverride = false
         MockLocationService.targetSpeedMs = k / 3.6f
-        speedLabel.text = fmtKmh(k)
+        speedLabel.text = Fmt.kmh(k)
         prefs.edit().putFloat("speedKmhF", k).apply()
     }
 
@@ -536,13 +520,13 @@ class MainActivity : AppCompatActivity() {
                     when {
                         joy -> "Joystick: %.1f km/h".format(MockLocationService.speedNow * 3.6f)
                         moving && MockLocationService.paused ->
-                            "Paused: ${fmtDist(MockLocationService.remaining)} left"
+                            "Paused: ${Fmt.dist(MockLocationService.remaining)} left"
                         moving -> {
                             val sec = (MockLocationService.remaining /
                                 MockLocationService.targetSpeedMs.coerceAtLeast(0.005f)).toLong()
                             "${if (MockLocationService.loop) "Looping" else "Moving"} " +
-                                "${fmtKmh(MockLocationService.speedNow * 3.6f)}: " +
-                                "${fmtDist(MockLocationService.remaining)} left, ETA ${fmtEta(sec)}"
+                                "${Fmt.kmh(MockLocationService.speedNow * 3.6f)}: " +
+                                "${Fmt.dist(MockLocationService.remaining)} left, ETA ${Fmt.eta(sec)}"
                         }
                         else -> "Running at %.5f, %.5f".format(nLat, nLon)
                     }
@@ -567,6 +551,7 @@ class MainActivity : AppCompatActivity() {
             if (chipJoy.isChecked) chipJoy.isChecked = false
         }
         if (slow) {
+            applyKeepOn()
             val timerText = timerChipText()
             if (chipTimer.text.toString() != timerText) chipTimer.text = timerText
             val pauseText = if (MockLocationService.paused) "Resume" else "Pause"
@@ -680,9 +665,6 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun fmtDist(m: Double): String =
-        if (m >= 1000) "%.1f km".format(m / 1000.0) else "%.0f m".format(m)
-
     private fun clearRoute() {
         routeLine?.let { map.overlays.remove(it) }
         routeLine = null
@@ -721,79 +703,208 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
-    /** Accepts "28.6139, 77.2090" (comma, semicolon or space separated). */
-    private fun parseCoords(text: String): GeoPoint? {
-        val m = Regex("^\\s*(-?\\d+(?:\\.\\d+)?)\\s*[,; ]\\s*(-?\\d+(?:\\.\\d+)?)\\s*$")
-            .find(text) ?: return null
-        val lat = m.groupValues[1].toDouble()
-        val lon = m.groupValues[2].toDouble()
-        if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
-        return GeoPoint(lat, lon)
-    }
-
-    private fun goTo(p: GeoPoint) {
+    private fun goTo(p: GeoPoint, name: String? = null) {
         // Jump straight there: zooming first at the OLD spot and then sliding across the map
         // downloads tiles for places you never look at.
         map.controller.setCenter(p)
         map.controller.setZoom(15.0)
         select(p)
+        addRecent(Place(name ?: "%.5f, %.5f".format(p.latitude, p.longitude), p.latitude, p.longitude))
     }
+
+    private var searching = false // one request at a time (Nominatim allows about 1 per second)
 
     private fun doSearch() {
         val q = searchBox.text.toString().trim()
         if (q.isEmpty()) return
-        parseCoords(q)?.let {
-            goTo(it)
+        Coords.parse(q)?.let {
+            goTo(GeoPoint(it.lat, it.lon))
             return
         }
+        if (searching) return
+        searching = true
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(searchBox.windowToken, 0)
 
         Thread {
-            try {
-                val url = URL(
-                    "https://nominatim.openstreetmap.org/search?format=json&limit=5&q=" +
-                        URLEncoder.encode(q, "UTF-8")
-                )
-                val conn = url.openConnection() as HttpURLConnection
-                conn.setRequestProperty("User-Agent", ua)
-                conn.connectTimeout = 10000
-                conn.readTimeout = 10000
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val arr = JSONArray(body)
-                runOnUiThread {
-                    when (arr.length()) {
-                        0 -> Toast.makeText(this, "Place not found", Toast.LENGTH_SHORT).show()
-                        1 -> {
-                            val o = arr.getJSONObject(0)
-                            goTo(GeoPoint(o.getString("lat").toDouble(), o.getString("lon").toDouble()))
+            val places = OsmApi.search(q, ua)
+            runOnUiThread {
+                searching = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when {
+                    places == null ->
+                        Toast.makeText(this, "Search failed. Check your internet.", Toast.LENGTH_SHORT).show()
+                    places.isEmpty() ->
+                        Toast.makeText(this, "Place not found", Toast.LENGTH_SHORT).show()
+                    places.size == 1 -> goTo(GeoPoint(places[0].lat, places[0].lon), places[0].name)
+                    else -> AlertDialog.Builder(this)
+                        .setTitle("Choose a result")
+                        .setItems(Array(places.size) { places[it].name }) { _, i ->
+                            goTo(GeoPoint(places[i].lat, places[i].lon), places[i].name)
                         }
-                        else -> {
-                            val names = Array(arr.length()) {
-                                arr.getJSONObject(it).optString("display_name", "Result").take(90)
-                            }
-                            AlertDialog.Builder(this)
-                                .setTitle("Choose a result")
-                                .setItems(names) { _, i ->
-                                    val o = arr.getJSONObject(i)
-                                    goTo(
-                                        GeoPoint(
-                                            o.getString("lat").toDouble(),
-                                            o.getString("lon").toDouble()
-                                        )
-                                    )
-                                }
-                                .setNegativeButton("Cancel", null)
-                                .show()
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "Search failed. Check your internet.", Toast.LENGTH_SHORT).show()
+                        .setNegativeButton("Cancel", null)
+                        .show()
                 }
             }
         }.start()
+    }
+
+    // ---------- Menu, GPX import, recents ----------
+    private fun showMenu() {
+        val keepOn = prefs.getBoolean("keepOn", false)
+        val labels = arrayOf(
+            "Import GPX route",
+            "Recent places",
+            "Remove last stop",
+            if (keepOn) "Keep screen on while mocking: ON" else "Keep screen on while mocking: off",
+            "About"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Menu")
+            .setItems(labels) { _, i ->
+                when (i) {
+                    0 -> gpxPicker.launch(arrayOf("*/*"))
+                    1 -> showRecents()
+                    2 -> removeLastStop()
+                    3 -> {
+                        prefs.edit().putBoolean("keepOn", !keepOn).apply()
+                        applyKeepOn()
+                        Toast.makeText(
+                            this,
+                            if (!keepOn) "Screen stays on while mocking" else "Screen can turn off again",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    4 -> showAbout()
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showAbout() {
+        AlertDialog.Builder(this)
+            .setTitle("Mock Loc $appVersion")
+            .setMessage(
+                "Mock location with an OpenStreetMap picker.\n\n" +
+                    "Map data \u00A9 OpenStreetMap contributors.\n" +
+                    "Source: github.com/mayankk-prog/MockLoc-"
+            )
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    private var keepOnApplied = false
+
+    /** Keeps the screen awake while mocking, if that is switched on in the menu. */
+    private fun applyKeepOn() {
+        val want = prefs.getBoolean("keepOn", false) && MockLocationService.running
+        if (want == keepOnApplied) return
+        keepOnApplied = want
+        if (want) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun copyCoords(p: GeoPoint) {
+        val text = String.format(java.util.Locale.US, "%.6f, %.6f", p.latitude, p.longitude)
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("coordinates", text))
+        Toast.makeText(this, "Pin set. Coordinates copied: $text", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun removeLastStop() {
+        if (stops.isEmpty()) {
+            Toast.makeText(this, "No stops to remove", Toast.LENGTH_SHORT).show()
+            return
+        }
+        stops.removeAt(stops.lastIndex)
+        if (stopMarkers.isNotEmpty()) {
+            map.overlays.remove(stopMarkers.removeAt(stopMarkers.lastIndex))
+        }
+        updateStopChip()
+        map.invalidate()
+    }
+
+    private fun loadRecents(): List<Place> = try {
+        val arr = JSONArray(prefs.getString("recents", "[]"))
+        List(arr.length()) {
+            val o = arr.getJSONObject(it)
+            Place(o.getString("name"), o.getDouble("lat"), o.getDouble("lon"))
+        }
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    private fun addRecent(p: Place) {
+        val arr = JSONArray()
+        Recents.add(loadRecents(), p).forEach {
+            arr.put(JSONObject().put("name", it.name).put("lat", it.lat).put("lon", it.lon))
+        }
+        prefs.edit().putString("recents", arr.toString()).apply()
+    }
+
+    private fun showRecents() {
+        val list = loadRecents()
+        if (list.isEmpty()) {
+            Toast.makeText(this, "No recent places yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Recent places")
+            .setItems(Array(list.size) { list[it].name.take(80) }) { _, i ->
+                goTo(GeoPoint(list[i].lat, list[i].lon), list[i].name)
+            }
+            .setNeutralButton("Clear") { _, _ -> prefs.edit().remove("recents").apply() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    /** Reads a GPX file the user picked and walks along its track. */
+    private fun importGpx(uri: Uri) {
+        Toast.makeText(this, "Reading GPX file...", Toast.LENGTH_SHORT).show()
+        Thread {
+            val pts: List<LatLon>? = try {
+                contentResolver.openInputStream(uri)?.bufferedReader()?.use { r ->
+                    Gpx.readCapped(r)?.let { Gpx.parse(it) }
+                }
+            } catch (e: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when {
+                    pts == null -> Toast.makeText(
+                        this, "Could not read that file (needs a GPX file under about 8 MB)",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    pts.size < 2 -> Toast.makeText(
+                        this, "No track or route found in that file", Toast.LENGTH_LONG
+                    ).show()
+                    else -> followTrack(thin(pts, 3000).map { GeoPoint(it.lat, it.lon) })
+                }
+            }
+        }.start()
+    }
+
+    /** Starts at the first point of [track] (or walks to it from here if already running). */
+    private fun followTrack(track: List<GeoPoint>) {
+        if (chipJoy.isChecked) chipJoy.isChecked = false
+        select(track.last())
+        if (!MockLocationService.running) {
+            if (!hasFineLocation()) {
+                Toast.makeText(
+                    this,
+                    "Tap Start here once first (it asks for location permission), then import again",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            startMock(track[0].latitude, track[0].longitude)
+            ui.postDelayed({ if (MockLocationService.running) beginRoute(track) }, 900)
+            return
+        }
+        val here = GeoPoint(MockLocationService.curLat, MockLocationService.curLon)
+        beginRoute(listOf(here) + track)
     }
 
     // ---------- Favorites ----------
@@ -838,7 +949,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Favorites (tap = go, long-press = delete)")
             .setItems(names) { _, i ->
                 val o = arr.getJSONObject(i)
-                goTo(GeoPoint(o.getDouble("lat"), o.getDouble("lon")))
+                goTo(GeoPoint(o.getDouble("lat"), o.getDouble("lon")), o.getString("name"))
             }
             .setNegativeButton("Close", null)
             .create()
@@ -933,8 +1044,9 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Finding route...", Toast.LENGTH_SHORT).show()
 
         Thread {
-            val route = fetchRoute(waypoints, kmh)
+            val route = OsmApi.route(waypoints, kmh, ua)
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 val pts: List<GeoPoint>
                 if (route == null) {
                     Toast.makeText(
@@ -946,77 +1058,41 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     pts = route
                 }
-                val full = listOf(from) + pts
-                drawRoute(full)
-                val meters = routeMeters(full)
-                if (arriveMin > 0) {
-                    // speed needed to cover the real route length in exactly the chosen time
-                    val ms = (meters / (arriveMin * 60.0)).toFloat().coerceIn(0.005f, 45f)
-                    MockLocationService.targetSpeedMs = ms
-                    speedOverride = true
-                    speedLabel.text = "~" + fmtKmh(ms * 3.6f)
-                }
-                val mins = (meters / MockLocationService.targetSpeedMs.coerceAtLeast(0.005f) / 60.0).toInt()
-                Toast.makeText(
-                    this,
-                    "Route ${fmtDist(meters)}, about ${fmtDuration(mins)}",
-                    Toast.LENGTH_SHORT
-                ).show()
-                val lats = DoubleArray(full.size) { full[it].latitude }
-                val lons = DoubleArray(full.size) { full[it].longitude }
-                startService(
-                    Intent(this, MockLocationService::class.java)
-                        .setAction(MockLocationService.ACTION_MOVE)
-                        .putExtra(MockLocationService.EXTRA_ROUTE_LAT, lats)
-                        .putExtra(MockLocationService.EXTRA_ROUTE_LON, lons)
-                )
-                clearStops()
-                follow = true
-                if (map.getZoomLevelDouble() < 14.0) map.controller.setZoom(16.0)
-                map.controller.setCenter(from)
-                ui.postDelayed({ refreshLive() }, 400)
+                beginRoute(listOf(from) + pts)
             }
         }.start()
     }
 
-    /** Road/footpath route through all points, from OpenStreetMap's free routing servers. Null on failure. */
-    private fun fetchRoute(points: List<GeoPoint>, kmh: Float): List<GeoPoint>? {
-        return try {
-            val profile = when {
-                kmh < 8f -> "routed-foot"
-                kmh < 25f -> "routed-bike"
-                else -> "routed-car"
-            }
-            val coords = points.joinToString(";") {
-                String.format(Locale.US, "%.6f,%.6f", it.longitude, it.latitude)
-            }
-            val u = "https://routing.openstreetmap.de/$profile/route/v1/driving/$coords" +
-                "?overview=full&geometries=geojson"
-            val conn = URL(u).openConnection() as HttpURLConnection
-            conn.setRequestProperty("User-Agent", ua)
-            conn.connectTimeout = 12000
-            conn.readTimeout = 15000
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val o = JSONObject(body)
-            if (o.optString("code") != "Ok") return null
-            val line = o.getJSONArray("routes").getJSONObject(0)
-                .getJSONObject("geometry").getJSONArray("coordinates")
-
-            // Keep the intent small: thin out very long routes
-            val n = line.length()
-            val stride = if (n > 3000) n / 3000 + 1 else 1
-            val out = ArrayList<GeoPoint>()
-            var i = 0
-            while (i < n) {
-                val c = line.getJSONArray(i)
-                out.add(GeoPoint(c.getDouble(1), c.getDouble(0)))
-                i += stride
-            }
-            out.add(points.last()) // finish exactly on the pin
-            out
-        } catch (e: Exception) {
-            null
+    /** Draws [full] (first point = where we are now) and tells the service to walk it. */
+    private fun beginRoute(full: List<GeoPoint>) {
+        drawRoute(full)
+        val meters = routeMeters(full)
+        if (arriveMin > 0) {
+            // speed needed to cover the real route length in exactly the chosen time
+            val ms = (meters / (arriveMin * 60.0)).toFloat().coerceIn(0.005f, 45f)
+            MockLocationService.targetSpeedMs = ms
+            speedOverride = true
+            speedLabel.text = "~" + Fmt.kmh(ms * 3.6f)
         }
+        val mins = (meters / MockLocationService.targetSpeedMs.coerceAtLeast(0.005f) / 60.0).toInt()
+        Toast.makeText(
+            this,
+            "Route ${Fmt.dist(meters)}, about ${Fmt.duration(mins)}",
+            Toast.LENGTH_SHORT
+        ).show()
+        val lats = DoubleArray(full.size) { full[it].latitude }
+        val lons = DoubleArray(full.size) { full[it].longitude }
+        startService(
+            Intent(this, MockLocationService::class.java)
+                .setAction(MockLocationService.ACTION_MOVE)
+                .putExtra(MockLocationService.EXTRA_ROUTE_LAT, lats)
+                .putExtra(MockLocationService.EXTRA_ROUTE_LON, lons)
+        )
+        clearStops()
+        follow = true
+        if (map.getZoomLevelDouble() < 14.0) map.controller.setZoom(16.0)
+        map.controller.setCenter(full[0])
+        ui.postDelayed({ refreshLive() }, 400)
     }
 
     private fun startMock(lat: Double, lon: Double) {

@@ -20,11 +20,8 @@ import android.os.SystemClock
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.google.android.gms.location.LocationServices
-import kotlin.math.asin
 import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.sin
 
 class MockLocationService : Service() {
 
@@ -104,6 +101,7 @@ class MockLocationService : Service() {
     private var curSpeed = 0f
     private var curBearing = 0f
     private var tickDt = 1f // seconds that passed since the previous tick
+    private var notifTick = 0
 
     private val tick = object : Runnable {
         override fun run() {
@@ -119,6 +117,8 @@ class MockLocationService : Service() {
             }
             step(tickDt)
             pushLocation()
+            // keep the notification's speed / distance-left text fresh (about every 5 seconds)
+            if (moving && ++notifTick % 5 == 0) updateNotification()
             // joystick updates 4x a second for a responsive feel, everything else once a second
             val next = if (joyActive) 250L else 1000L
             tickDt = next / 1000f
@@ -226,16 +226,9 @@ class MockLocationService : Service() {
         else dist(curLat, curLon, wpLat[wpIdx], wpLon[wpIdx]) + suffix[wpIdx]
 
     private fun advance(bearingRad: Double, meters: Double) {
-        val d = meters / 6371000.0
-        val la1 = Math.toRadians(curLat)
-        val lo1 = Math.toRadians(curLon)
-        val la2 = asin(sin(la1) * cos(d) + cos(la1) * sin(d) * cos(bearingRad))
-        val lo2 = lo1 + atan2(
-            sin(bearingRad) * sin(d) * cos(la1),
-            cos(d) - sin(la1) * sin(la2)
-        )
-        curLat = Math.toDegrees(la2)
-        curLon = ((Math.toDegrees(lo2) + 540.0) % 360.0) - 180.0
+        val p = GeoMath.destination(curLat, curLon, bearingRad, meters)
+        curLat = p.lat
+        curLon = p.lon
     }
 
     /** Manual steering: stick direction = compass bearing (up = north), stick size = speed. */
@@ -418,7 +411,14 @@ class MockLocationService : Service() {
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_pin)
             .setContentTitle(if (paused) "Mock location paused" else "Mock location active")
-            .setContentText("%.6f, %.6f".format(curLat, curLon))
+            .setContentText(
+                if (moving && !paused) {
+                    "${Fmt.kmh(curSpeed * 3.6f)} \u00B7 ${Fmt.dist(remaining)} left"
+                } else {
+                    "%.6f, %.6f".format(curLat, curLon)
+                }
+            )
+            .setOnlyAlertOnce(true)
             .setContentIntent(open)
         if (moving) {
             val toggle = PendingIntent.getService(

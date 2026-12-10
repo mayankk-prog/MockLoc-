@@ -3,14 +3,22 @@ name: Build APK
 on:
   push:
     branches: [main, master]
+    paths-ignore: ['**.md', 'LICENSE']
+  pull_request:
   workflow_dispatch:
 
+# A newer push cancels an older build that is still running on the same branch
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -23,23 +31,54 @@ jobs:
       - name: Accept Android licenses
         run: yes | sdkmanager --licenses > /dev/null || true
 
+      # Also caches Gradle downloads between runs, so repeat builds are much faster
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
 
+      - name: Unit tests
+        run: gradle testDebugUnitTest --no-daemon --stacktrace
+
       - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      # Lint never fails the build (abortOnError is off) but the report is handy
+      - name: Lint
+        continue-on-error: true
+        run: gradle lintDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports
+          path: |
+            app/build/reports/tests/
+            app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:
           name: MockLoc-apk
           path: app/build/outputs/apk/debug/app-debug.apk
 
+  # Only builds from the main branch get published, never pull requests
+  release:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: MockLoc-apk
+
       - name: Publish release (direct APK download)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk MockLoc.apk
+          cp app-debug.apk MockLoc.apk
           gh release create "build-${{ github.run_number }}" MockLoc.apk \
             --target "$GITHUB_SHA" \
             --title "Mock Loc build ${{ github.run_number }}" \
